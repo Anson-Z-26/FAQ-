@@ -172,6 +172,14 @@ class Settings:
     ui_title: str
     ui_static_dir: Path
 
+    # --- 混合召回与知识库适用范围 ---
+    lexical_enabled: bool = True
+    lexical_candidates: int = 4
+    rerank_include_aliases: bool = True
+    query_policy_enabled: bool = True
+    knowledge_school: str = "西安电子科技大学"
+    school_aliases: tuple = ("西电", "XDU")
+
     # --- 派生路径 ---
     @property
     def question_index_path(self) -> Path:
@@ -208,7 +216,7 @@ class Settings:
             score_threshold=_env_float("SCORE_THRESHOLD", 0.45),
             # 答案与用户问句的字面重合度天然低于「标准问法」，所以阈值要更低
             answer_score_threshold=_env_float("ANSWER_SCORE_THRESHOLD", 0.35),
-            recall_k=_env_int("RECALL_K", 10),
+            recall_k=_env_int("RECALL_K", 20),
             answer_index_enabled=_env_bool("ANSWER_INDEX_ENABLED", True),
             rerank_enabled=_env_bool("RERANK_ENABLED", False),
             rerank_url=_normalize_rerank_url(
@@ -216,8 +224,8 @@ class Settings:
                            default="https://maas.qianwenaiapi.com/compatible-api/v1/reranks")
             ),
             rerank_model=_first_env("RERANK_MODEL", default="qwen3-rerank"),
-            # 实测：有效查询 rerank 最高分 0.49~0.94，噪声 0.26~0.29，0.40 卡在中间
-            rerank_score_threshold=_env_float("RERANK_SCORE_THRESHOLD", 0.40),
+            # 180条知识库采用0.50以减少误命中；扩大或更换知识库后需重新评测召回代价。
+            rerank_score_threshold=_env_float("RERANK_SCORE_THRESHOLD", 0.50),
             # 相对截断：分数低于「最佳分 × 该比例」的视为弱相关，不进上下文。
             # 实测第 1 名均值 0.890、第 5 名均值 0.466（比值约 0.52），
             # 取 0.6 正好把「沾点边」的第 4、5 名挡在外面。
@@ -251,4 +259,10 @@ class Settings:
             query_map_url=_first_env("QUERY_MAP_URL", default=""),
             ui_title=_first_env("UI_TITLE", default="智能问答助手"),
             ui_static_dir=_env_path("UI_STATIC_DIR", "frontend"),
+            lexical_enabled=_env_bool("LEXICAL_ENABLED", True),
+            lexical_candidates=_env_int("LEXICAL_CANDIDATES", 4),
+            rerank_include_aliases=_env_bool("RERANK_INCLUDE_ALIASES", True),
+            query_policy_enabled=_env_bool("QUERY_POLICY_ENABLED", True),
+            knowledge_school=_first_env("KNOWLEDGE_SCHOOL", default="西安电子科技大学"),
+            school_aliases=tuple(a.strip() for a in _first_env("SCHOOL_ALIASES", default="西电,XDU").split(",") if a.strip()),
         )

@@ -1,0 +1,6 @@
+{$APP_DOMAIN:localhost} {
+    basic_auth {
+        {$APP_AUTH_USER:campus} {$APP_AUTH_HASH}
+    }
+    reverse_proxy app:8000
+}

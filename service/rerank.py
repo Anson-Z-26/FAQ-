@@ -43,6 +43,10 @@ log = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30
 
 
+class RerankAccessError(RuntimeError):
+    """模型权限或额度不可用；不应当作普通排序结果降级。"""
+
+
 class Reranker:
     """rerank 接口的抽象基类。"""
 
@@ -143,6 +147,11 @@ class DashScopeReranker(Reranker):
             resp.raise_for_status()
             data = resp.json()
         except requests.exceptions.RequestException as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status in (401, 403):
+                raise RerankAccessError(
+                    f"精排服务暂不可用（HTTP {status}），请联系管理员检查模型权限或额度。"
+                ) from e
             raise RuntimeError(f"Rerank接口请求失败: {e}") from e
 
         try:

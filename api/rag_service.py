@@ -10,6 +10,7 @@ service 层保持无状态、可测试，会话的读写都在 HTTP 层完成。
 同时托管 frontend/ 目录下的静态页面，前端不需要单独起服务、也不需要构建步骤。
 """
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from service import RAGService, SessionStore
+from service.ehall import CampusSessions
+from service.campus_storage import PersistentCampusSessions
+from api.campus import router as campus_router
 
 
 @asynccontextmanager
@@ -30,12 +34,28 @@ async def lifespan(app: FastAPI):
         max_turns=cfg.max_turns,
         ttl_seconds=cfg.session_ttl_seconds,
     )
-    yield
-    app.state.rag_service = None
-    app.state.sessions = None
+    persistence = os.getenv('CAMPUS_SESSION_PERSIST', 'true').lower() in ('true', '1', 'yes')
+    days = int(os.getenv('CAMPUS_SESSION_DAYS', '7'))
+    app.state.campus_sessions = PersistentCampusSessions(
+        Path(__file__).resolve().parents[1] / '.runtime' / 'campus-sessions.sqlite3',
+        ttl=days*86400) if persistence else CampusSessions()
+    async def expire_campus_sessions():
+        while True:
+            await asyncio.sleep(30)
+            await asyncio.to_thread(app.state.campus_sessions.cleanup)
+    campus_cleanup = asyncio.create_task(expire_campus_sessions())
+    try:
+        yield
+    finally:
+        campus_cleanup.cancel()
+        await asyncio.gather(campus_cleanup, return_exceptions=True)
+        await asyncio.to_thread(app.state.campus_sessions.close)
+        app.state.rag_service = None
+        app.state.sessions = None
 
 
 app = FastAPI(title="RAG服务", lifespan=lifespan)
+app.include_router(campus_router)
 
 
 class AnswerReq(BaseModel):
@@ -179,21 +199,7 @@ async def ask(request: AskReq, req: Request):
         history = sessions.history(session_id)
 
     try:
-        if want_generate:
-            result = await asyncio.to_thread(svc.answer, request.query, history)
-        else:
-            # 只检索，不调模型。这里也做改写，否则多轮追问会检索不到
-            search_query = request.query
-            if history:
-                search_query = await asyncio.to_thread(
-                    svc.llm.rewrite_query, request.query, history
-                )
-            hits = await asyncio.to_thread(svc.search, search_query)
-            result = {"answer": "", "hits": hits, "matched": bool(hits),
-                      "generated": False, "generation_error": "",
-                      "search_query": search_query,
-                      "rewritten": search_query != request.query,
-                      "rewrite_error": ""}
+        result = await asyncio.to_thread(svc.answer, request.query, history, generate=want_generate)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -219,6 +225,8 @@ async def ask(request: AskReq, req: Request):
         "search_query": result.get("search_query", request.query),
         "rewritten": result.get("rewritten", False),
         "rewrite_error": result.get("rewrite_error", ""),
+        "decision_reason": result.get("decision_reason", ""),
+        "clarification_required": result.get("clarification_required", False),
         "session_id": session_id,
         "hit_count": len(hits),
         # 命中为空时前端要显示「没找到」而不是「空回答」，所以单独给个标记
@@ -235,6 +243,10 @@ async def ask(request: AskReq, req: Request):
                 # 这条知识命中了几个向量（条目本身 + 若干问法变体）
                 "hit_rows": h.get("hit_rows", 1),
                 "variants": h.get("variants", []),
+                "document_source": h.get("document_source", ""),
+                "school": h.get("school", ""),
+                "updated": h.get("updated", ""),
+                "url": h.get("url", ""),
             }
             for h in hits
         ],
@@ -285,6 +297,7 @@ async def ui_config(req: Request):
     return {
         "code": 0,
         "title": cfg.ui_title,
+        "school": cfg.knowledge_school,
         "map_url": cfg.query_map_url,
         "map_enabled": bool(cfg.query_map_url),
         "rerank_enabled": cfg.rerank_enabled,

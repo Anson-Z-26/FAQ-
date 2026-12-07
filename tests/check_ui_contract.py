@@ -1,7 +1,6 @@
 """前端契约检查：确认 HTML / JS / CSS 之间的引用都对得上。
 
-无头浏览器在当前沙箱下起不来（Edge 无法访问自己的 profile 目录），
-所以改用静态检查三件最容易出错的事：
+这是浏览器交互验证之外的静态检查，覆盖三件容易出错的事：
   1. JS 里 getElementById 的 id 在 HTML 里都存在
   2. HTML 引用的 css/js 文件真实存在
   3. JS 里用到的 CSS class 在样式表里有定义（漏了只会"不好看"，但值得知道）
@@ -9,6 +8,7 @@
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # 本脚本在 tests/ 下，前端源码在项目根目录的 frontend/
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +20,8 @@ def read(name):
 
 
 def main() -> int:
-    html, js, css = read("index.html"), read("app.js"), read("style.css")
+    html, css = read("index.html"), read("style.css")
+    js = "\n".join(read(path.name) for path in FE.glob("*.js"))
     ok = True
 
     # --- 1. HTML 里的 id ---
@@ -28,6 +29,7 @@ def main() -> int:
     # JS 里 $('xxx') 和 getElementById('xxx')
     js_ids = set(re.findall(r"\$\('([^']+)'\)", js))
     js_ids |= set(re.findall(r"getElementById\('([^']+)'\)", js))
+    js_ids |= set(re.findall(r"\bget\('([^']+)'\)", js))
     # JS 运行时自己创建的 id（例如打字指示器），这类不算缺失
     js_created = set(re.findall(r"\.id\s*=\s*'([^']+)'", js))
 
@@ -46,7 +48,7 @@ def main() -> int:
     # --- 2. 静态资源引用 ---
     print("\n[2] HTML 引用的静态资源")
     for m in re.findall(r'(?:href|src)="\./([^"]+)"', html):
-        exists = (FE / m).exists()
+        exists = (FE / urlsplit(m).path).exists()
         ok &= exists
         print(f"    {'✓' if exists else '✗'} {m}")
 

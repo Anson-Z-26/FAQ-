@@ -3,65 +3,102 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f8f9fb">
   <title>智能问答助手</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=20261205-session1">
 </head>
 <body>
+  <a class="skip-link" href="#query-input">跳到提问框</a>
   <div class="app">
-    <!-- 顶栏 -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo" aria-hidden="true">问</div>
-        <div class="brand-text">
-          <h1 id="app-title">智能问答助手</h1>
-          <p class="subtitle">基于知识库的语义检索问答</p>
-        </div>
-      </div>
-
-      <div class="actions">
-        <!-- 开始新对话：清空多轮历史，避免上文影响新话题 -->
-        <button id="new-chat-btn" class="btn btn-ghost" type="button" title="清空当前对话历史">
-          <span aria-hidden="true">✚</span>
-          <span>新对话</span>
-        </button>
-        <!-- 查询地图跳转按钮：地址来自后端 QUERY_MAP_URL，未配置时自动置灰 -->
-        <a id="map-btn" class="btn btn-map" href="#" target="_blank" rel="noopener noreferrer">
-          <span class="ico" aria-hidden="true">📍</span>
-          <span>查询地图</span>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="./" aria-label="智能问答助手首页">
+          <span class="logo" aria-hidden="true">问</span>
+          <span class="brand-text"><strong id="app-title">智能问答助手</strong><span id="school-name">西安电子科技大学</span></span>
         </a>
-        <button id="status-btn" class="btn btn-ghost" type="button" title="查看服务状态">
-          <span id="status-dot" class="dot"></span>
-          <span id="status-text">连接中</span>
-        </button>
+        <nav class="header-links" aria-label="校园服务">
+          <a id="map-btn" class="nav-item disabled" href="#" target="_blank" rel="noopener noreferrer" aria-disabled="true"><span data-icon="map"></span>校园地图<span class="nav-tag">未配置</span></a>
+          <button id="schedule-btn" class="nav-item" type="button"><span data-icon="calendar"></span>我的课表<span class="nav-tag">测试中</span></button>
+          <button id="status-btn" class="status-button" type="button" title="刷新知识库连接状态"><span id="status-dot" class="dot"></span><span id="status-text">正在连接知识库</span></button>
+        </nav>
+        <button id="new-chat-btn" class="btn new-chat" type="button"><span data-icon="plus"></span>新对话</button>
+        <button id="mobile-new-btn" class="icon-btn mobile-new" type="button" aria-label="开启新对话"><span data-icon="plus"></span></button>
       </div>
     </header>
-
-    <!-- 状态提示条（索引未就绪等） -->
-    <div id="banner" class="banner hidden" role="alert"></div>
-
-    <!-- 对话区 -->
-    <main id="messages" class="messages" aria-live="polite">
-      <div class="empty-state" id="empty-state">
-        <div class="empty-icon">💬</div>
-        <h2>有什么可以帮您？</h2>
-        <p>输入问题后，系统会从知识库中检索最相关的内容。</p>
-        <div class="suggestions" id="suggestions"></div>
-      </div>
+    <main class="workspace">
+      <div id="banner" class="banner hidden" role="status"></div>
+      <section class="conversation is-empty" aria-label="校园问答">
+        <div id="messages" class="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="问答记录">
+          <section class="empty-state" id="empty-state">
+            <div class="welcome-label"><span class="welcome-line"></span>你的校园知识助手</div>
+            <h1>校园里的问题，<br><span>从这里开始。</span></h1>
+            <p class="welcome-description">从选课考试到校园生活，<br class="mobile-break">结合学校资料，为你找到有依据的回答。</p>
+            <div class="suggestions" id="suggestions" aria-label="推荐问题"></div>
+            <p class="welcome-tip">说清年级、校区和具体场景，让答案更贴近你。</p>
+          </section>
+        </div>
+        <div class="composer-area">
+          <form id="ask-form" class="composer" autocomplete="off">
+            <label class="sr-only" for="query-input">你的问题</label>
+            <textarea id="query-input" placeholder="输入你的问题，按 Enter 发送" rows="1" maxlength="1000" aria-describedby="input-help"></textarea>
+            <div class="composer-toolbar">
+              <span class="input-context"><span data-icon="book"></span><span id="knowledge-count">正在读取校园资料</span></span>
+              <span id="char-count" class="char-count">0 / 1000</span>
+              <button id="stop-btn" class="btn stop-btn hidden" type="button"><span data-icon="stop"></span>停止等待</button>
+              <button id="send-btn" class="send-btn" type="submit" disabled aria-label="发送问题"><span data-icon="arrow-up"></span></button>
+            </div>
+          </form>
+          <div class="composer-footer"><span id="input-help">Enter 发送 · Shift + Enter 换行</span><span>重要信息请以学校最新通知为准</span></div>
+        </div>
+      </section>
     </main>
-
-    <!-- 输入区 -->
-    <form id="ask-form" class="composer" autocomplete="off">
-      <input id="query-input" type="text" placeholder="请输入您的问题，例如：学校在哪" maxlength="200" required>
-      <button id="send-btn" class="btn btn-send" type="submit">
-        <span class="send-label">发送</span>
-      </button>
-    </form>
-
-    <footer class="footnote">
-      回答内容来自本地知识库检索；若显示「未找到」，说明知识库中没有相近内容。
-    </footer>
   </div>
-
-  <script src="./app.js"></script>
+  <dialog id="service-dialog" class="service-dialog" aria-labelledby="service-dialog-title">
+    <form method="dialog"><button class="icon-btn dialog-close" aria-label="关闭说明"><span data-icon="close"></span></button></form>
+    <span class="dialog-icon" data-icon="calendar"></span><span class="eyebrow">校园服务</span><h2 id="service-dialog-title">我的课表</h2>
+    <p class="campus-intro">使用学校统一身份认证账号连接网上办事大厅，仅查询本人课程。课程安排请以学校网站为准。</p>
+    <p id="campus-message" class="campus-message" role="status" aria-live="polite">正在连接课表服务…</p>
+    <button id="campus-reconnect" class="btn hidden" type="button">重新连接学校</button>
+    <form id="campus-login" class="campus-form hidden" autocomplete="off">
+      <label for="campus-student">学号</label><input id="campus-student" name="student_id" type="text" inputmode="numeric" autocomplete="off" maxlength="40" pattern="[A-Za-z0-9]+" required>
+      <label for="campus-password">统一身份认证密码</label><input id="campus-password" name="password" type="password" autocomplete="off" maxlength="32" required>
+      <p class="campus-privacy">密码和验证码不保存。验证成功的学校连接默认加密保留 7 天，项目重启后可恢复；学校自身会话过期时仍需验证。公共设备用完后请退出学校连接。</p>
+      <button id="campus-login-btn" class="btn dialog-confirm" type="submit">登录并连接课表</button>
+    </form>
+    <form id="campus-reauth" class="campus-form hidden" autocomplete="off">
+      <h3>完成学校登录核验</h3>
+      <p id="campus-reauth-description"></p>
+      <label id="campus-reauth-label" for="campus-reauth-value">验证码</label>
+      <input id="campus-reauth-value" type="text" autocomplete="off" maxlength="32">
+      <label id="campus-reauth-notice" class="campus-check hidden"><input id="campus-reauth-ack" type="checkbox">我已阅读学校提示，仅继续本次登录</label>
+      <button id="campus-reauth-send" class="btn hidden" type="button">获取验证码</button>
+      <button id="campus-reauth-submit" class="btn dialog-confirm" type="submit">验证并继续</button>
+      <p class="campus-privacy">核验信息仅提交给学校，不进入聊天记录。此连接不设为学校的可信设备。</p>
+    </form>
+    <section id="campus-captcha" class="hidden" aria-label="学校拼图验证">
+      <p>请拖动下方滑块，将拼图移到缺口处。</p>
+      <div class="campus-puzzle" id="campus-puzzle"><img id="campus-puzzle-bg" alt="学校验证码背景" draggable="false"><img id="campus-puzzle-piece" alt="待移动的拼图" draggable="false"></div>
+      <div class="campus-slider"><span>拖动完成学校验证</span><button id="campus-slider-thumb" type="button" aria-label="拖动拼图滑块">→</button></div>
+      <button id="campus-refresh-captcha" class="text-btn" type="button">刷新验证码</button>
+    </section>
+    <section id="campus-connected" class="hidden">
+      <div class="campus-connected"><span>学校账号已连接</span><button id="campus-logout" class="text-btn" type="button">退出学校连接</button></div>
+      <div class="campus-term"><strong id="campus-term">正在读取当前学期…</strong><button id="campus-refresh" class="text-btn" type="button">刷新课表</button></div>
+      <div id="campus-week-nav" class="campus-week-nav hidden" aria-label="切换教学周">
+        <button id="campus-prev-week" class="btn" type="button" aria-label="上一周">←</button>
+        <label class="sr-only" for="campus-week">选择教学周</label><select id="campus-week" aria-label="选择教学周"></select>
+        <button id="campus-next-week" class="btn" type="button" aria-label="下一周">→</button>
+        <button id="campus-current-week" class="btn" type="button">本周</button>
+      </div>
+      <p id="campus-week-dates" class="campus-privacy"></p>
+      <p id="campus-summary" class="campus-summary" aria-live="polite"></p>
+      <div id="campus-courses" class="campus-courses" aria-live="polite"></div>
+      <div id="campus-extra" class="campus-extra"></div>
+    </section>
+    <a class="campus-official" href="https://ehall.xidian.edu.cn/new/index.html" target="_blank" rel="noopener noreferrer">打开学校网上办事大厅 ↗</a>
+  </dialog>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="./app.js?v=20261205-session1"></script>
+  <script src="./campus.js?v=20261205-session1"></script>
 </body>
 </html>

@@ -1,0 +1,67 @@
+name: campus-assistant
+
+services:
+  app:
+    image: campus-assistant:${APP_IMAGE_TAG:-local}
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim}
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      INDEX_DIR: /app/index
+      KNOWLEDGE_PATH: /app/db/data.json
+      UI_STATIC_DIR: /app/frontend
+      # 公网直连时设置为 127.0.0.1，避免客户端伪造 X-Forwarded-Proto。
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+    ports:
+      - "${APP_BIND_HOST:-127.0.0.1}:${APP_PORT:-8000}:8000"
+    volumes:
+      - ./db:/app/db:ro
+      - ./index:/app/index:ro
+      - campus_runtime:/app/.runtime
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)); raise SystemExit(0 if r.get('ready') is True else 1)"]
+      interval: 30s
+      timeout: 8s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+      APP_AUTH_USER: ${APP_AUTH_USER:-campus}
+      APP_AUTH_HASH: ${APP_AUTH_HASH:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  campus_runtime:
+  caddy_data:
+  caddy_config:

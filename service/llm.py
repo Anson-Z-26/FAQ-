@@ -35,6 +35,7 @@ import logging
 import requests
 
 from .config import Settings
+from .query_policy import check_query
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,9 @@ SYSTEM_PROMPT = """你是一个校内知识问答助手，负责根据提供的�
 3. 不要编造材料中没有的具体信息，例如电话、地址、时间、金额、人名。
 4. 可以把多条材料组织整合成通顺的回答，但不得改变原意或添加材料没有的结论。
 5. 用简洁自然的中文回答，直接说结论，不要说「根据参考材料」这类套话。
-6. 回答长度控制在 200 字以内，信息多时用分点列出。"""
+6. 回答长度控制在 200 字以内，信息多时用分点列出。
+7. 先核对材料适用的学校、校区、学生类型和考次年份。不得把本校规定套用到其他学校，或把本科、研究生及不同年份的政策混用；不适用或未核实则说明无法确认。
+8. 区分总量上限与单次操作限制、金额与资格、已确认事实与建议，不要把“可能”“以通知为准”改为确定承诺。不能用单次自助操作的数量限制否认可以分多次达到总借阅上限。"""
 
 # 查询改写提示词。
 #
@@ -148,7 +151,9 @@ def build_context_block(contexts: list) -> str:
     for i, c in enumerate(contexts, start=1):
         q = (c.get("question") or "").strip()
         a = (c.get("answer") or "").strip()
-        parts.append(f"[材料{i}]\n问题：{q}\n内容：{a}")
+        scope = contexts[i-1].get("school", "")
+        origin = contexts[i-1].get("document_source", "")
+        parts.append(f"[材料{i}]\n适用学校：{scope or '以内容中的适用范围为准'}\n来源：{origin}\n问题：{q}\n内容：{a}")
     return "\n\n".join(parts)
 
 
@@ -211,6 +216,9 @@ class ChatLLM(LLM):
 
     # ------------------------------------------------------------------
     def generate(self, question: str, contexts: list, history: list = None) -> str:
+        decision = check_query(question, self.settings, clarify=not history, history=history)
+        if decision:
+            return decision.message
         if not contexts:
             # 没材料就别浪费一次调用，也避免模型凭空作答
             return NO_CONTEXT_ANSWER

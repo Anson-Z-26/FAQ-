@@ -1,0 +1,17 @@
+**
+!requirements.txt
+!main.py
+!build_index.py
+!api/
+!api/**
+!service/
+!service/**
+!domain/
+!domain/**
+!frontend/
+!frontend/**
+!deploy/
+!deploy/container_entrypoint.py
+**/__pycache__/
+**/*.pyc
+**/.env*

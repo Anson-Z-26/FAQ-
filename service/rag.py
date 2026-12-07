@@ -34,8 +34,10 @@ from pathlib import Path
 from .config import Settings
 from .embedding import get_embedding
 from .llm import LLM, NoopLLM
+from .lexical import LexicalIndex
+from .query_policy import check_query, needs_context
 from .manifest import IndexManifest
-from .rerank import NoopReranker, Reranker
+from .rerank import NoopReranker, Reranker, RerankAccessError
 from .vector_index import VectorIndex
 
 log = logging.getLogger(__name__)
@@ -157,6 +159,7 @@ class RAGService:
         self.settings = settings or Settings.from_env()
         self.knowledge_list = knowledge_list
         self.knowledge_by_id = index_by_id(knowledge_list)
+        self.lexical_index = LexicalIndex(knowledge_list) if self.settings.lexical_enabled else None
         self.question_index = question_index
         self.answer_index = answer_index
         self.embed_fn = embed_fn
@@ -368,6 +371,9 @@ class RAGService:
         if not query or not query.strip():
             raise ValueError("query 不能为空")
 
+        if check_query(query, self.settings):
+            return []
+
         query_vector = self.embed_fn(query, settings=self.settings)
         recall_k = max(1, int(self.recall_k))
         fetch_rows = max(recall_k, recall_k * max(1, int(self.recall_overfetch)))
@@ -433,7 +439,40 @@ class RAGService:
             key=lambda c: (c["score"], c["hit_rows"], len(c["path_scores"])),
             reverse=True,
         )
-        return ranked[:recall_k]
+        # BM25分数不与余弦相似度直接比较。在原向量候选之外补充少量关键词候选，
+        # 避免补召回反而挤掉已经找到的有效条目，再统一交给精排判断。
+        lexical_new = []
+        if self.lexical_index is not None:
+            vector_ids = {c["entry_id"] for c in ranked[:recall_k]}
+            lexical_limit = min(max(0, self.settings.lexical_candidates), recall_k)
+            for hit in self.lexical_index.search(query, top_k=lexical_limit):
+                doc_id = hit["entry_id"]
+                if doc_id in vector_ids:
+                    merged[doc_id]["lexical_score"] = hit["lexical_score"]
+                    continue
+                doc = self.knowledge_by_id[doc_id]
+                if doc_id in merged:
+                    candidate = dict(merged[doc_id], lexical_score=hit["lexical_score"])
+                    candidate["source"] += "+lexical"
+                    lexical_new.append(candidate)
+                    continue
+                lexical_new.append({
+                    "entry_id": doc_id, "question": doc["question"], "answer": doc["answer"],
+                    "score": 0.0, "source": "lexical", "path_scores": {}, "hit_rows": 0,
+                    "variants": [doc["question"]], "rerank_score": 0.0,
+                    "lexical_score": hit["lexical_score"],
+                })
+        return ranked[:recall_k] + lexical_new
+
+    def _rerank_document(self, candidate):
+        doc = self.knowledge_by_id[candidate["entry_id"]]
+        parts = [f"问题：{doc['question']}"]
+        if self.settings.rerank_include_aliases:
+            aliases = [a for a in knowledge_aliases(doc) if not needs_context(a)]
+            if aliases:
+                parts.append("相关问法：" + "；".join(aliases))
+        parts.append(f"回答：{doc['answer']}")
+        return "\n".join(parts)
 
     def _question_text_for_row(self, row: int) -> str | None:
         """把问题索引的行号还原成它实际被向量化的文本（question 或某个 alias）。
@@ -471,6 +510,9 @@ class RAGService:
         if not query or not query.strip():
             raise ValueError("query 不能为空")
 
+        if check_query(query, self.settings):
+            return []
+
         cands = self.candidates(query)
         if not cands:
             return []
@@ -479,7 +521,7 @@ class RAGService:
 
         # rerank 吃文本：query 用用户原始问题，documents 用候选条目文本。
         # 问题和答案都给 reranker 看，信息量最大。
-        documents = [f"{c['question']}\n{c['answer']}" for c in cands]
+        documents = [self._rerank_document(c) for c in cands]
 
         reranker = self.reranker or Reranker.from_config(self.settings)
 
@@ -492,6 +534,10 @@ class RAGService:
             # 没有机会说「这些都不相关」，也就无法纠正误报。
             # 排序后再用 rerank_score_threshold 卡门槛，最后才截 top_k。
             ranked = reranker.rerank(query, documents, top_n=len(cands))
+        except RerankAccessError:
+            # 权限/额度错误会持续存在，向上层明确报告不可用，不能把未精排结果
+            # 当作通过相关性门槛的知识继续生成回答。
+            raise
         except RuntimeError as e:
             # rerank 是增强环节，挂了不该让整个检索失败：退回向量排序并告警。
             # 注意此时必须关掉门槛，否则 0.0 的占位分数会让结果全部被滤掉。
@@ -544,6 +590,10 @@ class RAGService:
                 # 这条知识共命中几个向量（条目本身 + 若干问法变体）
                 "hit_rows": c.get("hit_rows", 1),
                 "variants": c.get("variants", [c["question"]]),
+                "school": self.knowledge_by_id[c["entry_id"]].get("school", self.settings.knowledge_school),
+                "document_source": self.knowledge_by_id[c["entry_id"]].get("source", ""),
+                "updated": self.knowledge_by_id[c["entry_id"]].get("updated", ""),
+                "url": self.knowledge_by_id[c["entry_id"]].get("url", ""),
             })
 
         if use_rerank_gate and relative_cut > 0 and len(hits) < len(cands):
@@ -559,12 +609,15 @@ class RAGService:
 
         去重后每个答案只出现一次，不会再因为问法变体重复而浪费上下文 token。
         """
+        decision = check_query(query, self.settings)
+        if decision:
+            return decision.message
         return "\n\n".join(
             f"【参考知识 {i}】\n问题：{hit['question']}\n回答：{hit['answer']}"
             for i, hit in enumerate(self.search(query), start=1)
         )
 
-    def answer(self, query: str, history: list = None) -> dict:
+    def answer(self, query: str, history: list = None, *, generate: bool = True) -> dict:
         """完整问答：查询改写 → 检索 → 精排 → 交给大模型生成自然语言回答。
 
         这是对外的主入口。返回结构里同时给出：
@@ -584,6 +637,21 @@ class RAGService:
         history = history or []
         llm = self.llm or LLM.from_config(self.settings)
 
+        if not query or not query.strip():
+            raise ValueError("query 不能为空")
+
+        def policy_reply(decision, search_query):
+            return {"answer": decision.message, "hits": [], "matched": False,
+                    "generated": False, "generation_error": "", "search_query": search_query,
+                    "rewritten": search_query != query, "rewrite_error": "",
+                    "decision_reason": decision.reason,
+                    "clarification_required": decision.clarification_required}
+
+        # 原始问题中明确的校名不可被查询改写擦掉；有历史时先尝试补全指代。
+        decision = check_query(query, self.settings, clarify=not history, history=history)
+        if decision:
+            return policy_reply(decision, query)
+
         # 第 1 步：需要时把追问改写成能独立检索的问题
         search_query = query
         rewritten = False
@@ -599,8 +667,17 @@ class RAGService:
                 log.warning("查询改写失败，使用原问题：%s", e)
                 rewrite_error = str(e)
 
+        decision = check_query(search_query, self.settings)
+        if decision:
+            return policy_reply(decision, search_query)
+
         # 第 2 步：检索（用可能已改写过的查询）
         hits = self.search(search_query)
+
+        if not generate:
+            return {"answer": "", "hits": hits, "matched": bool(hits), "generated": False,
+                    "generation_error": "", "search_query": search_query, "rewritten": rewritten,
+                    "rewrite_error": rewrite_error, "decision_reason": "", "clarification_required": False}
 
         # 第 3 步：生成回答（带上文，让模型理解「它」指什么）
         try:

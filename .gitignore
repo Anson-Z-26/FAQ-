@@ -98,6 +98,7 @@ _sweep.json
 
 # 离线自检生成的临时索引目录
 _selftest_idx/
+evaluation_outputs/
 
 # --------------------------------------------------------------------------
 # 编辑器 / IDE / 操作系统
@@ -132,3 +133,4 @@ ssh_public_key.txt
 # 前端静态资源（源码，不是构建产物）
 !frontend/
 !frontend/**
+.runtime/

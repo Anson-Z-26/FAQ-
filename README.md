@@ -10,12 +10,16 @@
 界面上会同时展示回答和它的依据（可展开查看命中了哪些知识条目），
 方便核对是检索错了还是模型答偏了。
 
+当前知识库为180条，已增加关键词补召回、适用学校校验与歧义追问。
+下文40条知识库的效果数字为历史基线；当前流程、参数及复测方式见“180条知识库的检索质量改进”。
+
 ## 架构
 
 ```
 提问 → 向量化
         ├─ 查「问题索引」→ 候选 A（问法匹配，含每条知识的所有问法变体）
-        └─ 查「答案索引」→ 候选 B（内容匹配）
+        ├─ 查「答案索引」→ 候选 B（内容匹配）
+        └─ BM25 关键词 → 补充候选 C（APP名、系统名等）
       按知识条目合并去重 → rerank 精排 → 动态截断 → 大模型生成 → 回答 + 依据
 ```
 
@@ -36,7 +40,7 @@
 不是固定送 `top_k` 条。实际是两道闸门叠加：
 
 ```
-绝对门槛：rerank_score >= RERANK_SCORE_THRESHOLD (0.40)   → 这条够不够格
+绝对门槛：rerank_score >= RERANK_SCORE_THRESHOLD (当前默认0.50) → 这条够不够格
 相对门槛：rerank_score >= 最佳分 × RERANK_RELATIVE_RATIO  → 和最佳答案差多少
 ```
 
@@ -199,6 +203,8 @@ RAG 的材料和问题都摆在明面上，不需要多步推理；思维链还�
 │   └── rag_service.py      HTTP 层：/get_answer /ask /health /ui-config + 静态托管
 ├── service/                业务层（不依赖 web 框架，可单独测试）
 │   ├── config.py           配置读取与校验（Settings 为不可变快照）
+│   ├── query_policy.py     显式外校校名拦截、上下文不足追问与会话学校范围
+│   ├── lexical.py          中文词片段/英文/数字的 BM25 关键词补召回
 │   ├── embedding.py        embedding 客户端（自动分批，接口单次上限 10 条）
 │   ├── vector_index.py     FAISS 索引封装（内积 + L2 归一化 = 余弦相似度）
 │   ├── rerank.py           rerank 抽象 + Noop 实现 + qwen3-rerank 实现
@@ -357,6 +363,111 @@ curl -X POST http://127.0.0.1:8000/ask \
 改完知识库后必须重建索引（`build_index.py`），否则 manifest 的指纹校验会发现
 内容已过期并拒绝启动。
 
+## 前端界面与校园工具
+
+访问 `/ui/` 使用校园问答界面。界面采用浅色单栏布局，顶栏集中放置校园服务和新对话入口。
+首页居中展示提问引导与快捷问题，进入对话后消息区滚动、输入框固定在底部；手机端自动调整字号与间距。
+支持快捷问题、停止等待、失败重试、复制回答、展开原始资料及来源链接。
+Markdown 以安全的 DOM 文本节点渲染，不直接插入模型返回的 HTML。
+状态栏的“知识库就绪”只表示服务与索引可用，不代表外部模型额度已通过验证。
+
+当前标签页在 `sessionStorage` 中保留最近 40 条消息及草稿；刷新可恢复显示，
+“开启新对话”清空当前标签页的记录。后端仍使用内存会话，服务重启后历史上下文不会恢复。
+“停止等待”中断浏览器等待，不保证服务端已开始的模型请求停止或免于计费。
+
+课表入口同时支持电脑端和手机端，统一放置在顶栏。调整窗口宽度时不会关闭已打开的课表窗口。
+布局按屏幕宽度自适应，登录和本人课表查询统一通过后端认证，不以设备类型或屏幕宽度代替鉴权。
+当前接入范围为本科生课表。登录后自动获取学校当前学期和整学期课程，默认定位当前教学周。
+用户通过上一周、下一周、周次下拉框和“本周”按钮查看，无需手动填写学年、学期或教学周。
+后端通过独立 `requests.Session` 连接学校；已确认真实账号可完成门户登录，课表响应的新版适配仍待本人账号联调，
+不能将离线测试通过视为真实课表已经查询成功。课表先通过 `/appShow?appId=4770397878132218` 建立应用会话，
+再调用 `wdkb/modules/jshkcb/dqxnxq.do` 获取当前学期、`jshkcb/cxjcs.do` 获取开学日期、
+`xskcb/xskcb.do` 获取整学期课程，同时读取未排课和调停课信息。
+协议依据原作者的[接口记录](https://legacy.superbart.top/writing/The%20Things%20Behind%20Xidian%20E-Hall.html)
+及[近期爬虫实现](https://github.com/HJinTao/Xidian-Crawler/blob/main/python_crawler_core/crawlers/classtable.py)，仅参考课表协议，未引入其登录或验证码自动处理代码。
+教学周依据学校开学日期及上海时区计算，课程按学校周次位图过滤；学校提供结束日期时展示完整学期周范围，
+未提供结束日期时明确标示周次来自学校课程数据，不猜测学期长度。跨年、未开学、学期结束均单独处理。
+未排课在独立区域展示，调停课在受影响周优先提示，原课程列表与调整说明同时保留供核对。
+完整数据仅在各自学校会话内缓存 60 秒，刷新按钮强制更新；关闭弹窗清空前端课表，不写浏览器存储或模型上下文。
+未知结构、学校错误响应或登录过期会返回错误，不会显示为“暂无课程”。
+
+已直接检查[办事大厅](https://ehall.xidian.edu.cn/new/index.html)的登录跳转，及学校统一认证页面引用的
+`login.js`、`encrypt.js`、`ids-sliderCaptcha.js`、`longbow.slidercaptcha.js`。
+当前认证使用动态 `execution`、AES-CBC 加密密码及可能触发的滑块验证。
+连接器只处理用户实际拖动产生的轨迹，不自动求解验证码，也不执行远端脚本。
+拼图通过后直接提交原动态表单，不重复调用验证码检查；失败响应中有新的 `execution` 时沿用新表单。
+已有学校 SSO 状态时通过 `userInfo.json` 明确确认登录，不能只因页面缺少密码表单就判定学校改版。
+无法识别的登录状态会提供“重新连接学校”按钮，清理本项目持有的旧 Cookie 后新建会话。
+学校明确返回的密码错误、账号锁定、密码过期、额外身份验证分别提示，日志只记录表单结构布尔值。
+学校 `common-header.js` 还有浏览器设备初始化：前端读取当前浏览器信息并绘制固定 Canvas，
+后端按学校的 MD5 拼接协议生成设备标识，调用 `/authserver/bfp/info`，沿用同一个学校 HTTP 会话。
+浏览器类型采用本项目的常见 UA 分类，无法识别的设备型号保持未知；不引入或执行学校远端脚本。
+原始设备信息和 Canvas 不写入存储或日志，只向学校发送设备标识；标识不是认证凭据，不能替代密码、拼图或学校追加验证。
+不复制官网 Cookie、不伪造已信任设备。创建课表会话时先完成登录页和设备初始化，再展示密码表单。
+学校跳转到 `reAuthCheck` 时，按公开 `reAuth.js` 协议读取当前核验参数（只解析字面量，不执行脚本）。
+已提供密码复核、短信/邮箱等动态码、已绑定认证器口令、学校提示确认界面；由学校指定核验方式，不能由客户端切换或跳过。
+验证码只在用户点击时申请，收件账号由学校会话决定，服务器限制重发频率。提示确认仅用于学校明确下发的 type 19，必须手动勾选。
+进入课表应用或读取数据时再次出现核验，亦返回待核验状态，前端显示对应的企业微信等验证码入口；不会将其当作普通登录过期反复要求密码。
+核验路由识别支持学校的子路由和路径会话参数。应用请求沿用本连接从学校收到的完整落地地址作为 Referer，不复制用户官网浏览器的 Cookie 或 gid 参数。
+所有核验均选择“仅本次”，不设可信设备；核验上下文 5 分钟到期，不保留密码或验证码。
+扫码、人脸、认证器首次绑定等未适配方式仍需在学校网站处理。核验应答之后必须再次检查门户登录状态，不能直接视为成功。
+关闭课表窗口会清空输入，重新打开可恢复尚未到期的待核验步骤。通用错误仍依据当前标题/错误控件分类，不把脚本里的翻译文案当作真实要求。
+诊断日志额外包含静态控件名、静态脚本路径、登录路由名称，均不含字段值或 URL 查询参数。
+
+课表接口位于 `/campus/`，与问答历史无关：
+
+| 接口 | 用途 |
+|---|---|
+| `POST /campus/session` | 创建独立连接或恢复加密保存的学校会话，设置 HttpOnly Cookie |
+| `POST /campus/login` | 接收 `student_id`、`password`，登录学校或返回需要验证 |
+| `GET /campus/captcha`、`POST /campus/captcha/verify` | 获取学校图片、提交用户手动拖动轨迹 |
+| `POST /campus/reauth/send-code`、`POST /campus/reauth/verify` | 用户主动申请验证码、提交当前学校后续核验 |
+| `GET /campus/schedule` | 自动读取当前学期日历、整学期本人课程、未排课及调停课；`?refresh=1` 强制更新 |
+| `GET /campus/status`、`POST /campus/logout` | 检查连接状态、清除本项目持有的学校会话 |
+
+这些请求均要求同源访问并带 `X-Campus-Client: mobile-web`。登录错误不回显密码；
+登录尝试有限流；学校跳转限定为 HTTPS 的 `ids.xidian.edu.cn`、`ehall.xidian.edu.cn`。
+Cookie 使用 `HttpOnly`、`SameSite=Strict`，HTTPS 部署时同时使用 `Secure`；所有接口禁用响应缓存。
+仅允许本机回环地址用 HTTP 调试，通过局域网或公网使用时必须部署 HTTPS。
+前端不把学号密码、学校 Cookie 或课程写入浏览器存储；关闭窗口清空账号密码字段。
+退出清除本项目持有的连接及其持久化记录，不会强制退出用户在其他浏览器中的学校账号。
+默认 `CAMPUS_SESSION_PERSIST=true`、`CAMPUS_SESSION_DAYS=7`：完成验证后最多保留 7 天，可配置 1 至 30 天。
+学校 Cookie、当前浏览器 UA 和设备标识加密保存在 `.runtime/campus-sessions.sqlite3`，本项目会话令牌仅存其 SHA-256 摘要。
+Windows 使用当前用户的 DPAPI 加密，不生成明文密钥文件；其他操作系统必须设置稳定的 Fernet 密钥 `CAMPUS_SESSION_KEY`，否则拒绝启用持久化。
+数据库及日志不保存密码、验证码、待验证页面或课表；未完成登录的连接仍只保留 15 分钟，追加核验仍为 5 分钟，不跨重启恢复。
+项目重启后，先用保存的学校会话向学校确认登录状态，确认有效才恢复连接；学校过期或追加验证时仍按学校要求处理，不自动延长学校有效期。
+7 天为固定上限，刷新或重启不滚动延长。关闭持久化配置可回到 15 分钟内存会话；公共设备应主动退出学校连接。
+后台每 30 秒清理过期会话。当前仍要求单 worker，SQLite 仅用于跨重启恢复，不支持多 worker 同时共享会话。
+
+离线边界测试：`venv\Scripts\python.exe tests\test_campus.py`。
+持久化回归：`venv\Scripts\python.exe -m unittest discover -s tests -p test_campus_storage.py`（包含 Windows DPAPI 实测、跨重启恢复和退出撤销）。
+`ChatLLM` 仍仅处理文本回复，尚未实现工具声明和 `tool_calls` 执行循环。
+课表先通过专用页面和受控后端函数查询；后续接入模型时只能使用当前已认证用户的上下文。
+
+接入课表等个人校园服务时，建议在后端增加独立工具层：
+
+1. **学校网站连接器**：用户在电脑端或手机端提交学号和教务密码，后端使用独立 HTTP 会话
+   登录学校网站并读取本人课表。需要先确认实际登录网址、统一认证跳转、验证码以及校园网/VPN要求；
+   登录字段和加密流程已依据学校公开页面实现；课表响应仍需真实账号验证适配。
+   登录凭据仅用于登录请求，成功或失败后均不持久化密码；后续查询使用服务端短期登录会话。
+   用户之间隔离学校 Cookie，退出或会话过期时清理。自有浏览器会话使用随机标识和
+   `HttpOnly` Cookie；部署时使用 HTTPS、请求来源校验和登录限流，避免把密码写入日志或问答历史。
+   课表解析须确认学期开始日期、教学周/单双周规则、节次时间和调课方式。
+2. **只读工具契约**：先提供 `get_my_schedule(start_date, end_date)` 和 `get_next_class()`。
+   参数用 Pydantic 校验并限制查询区间；用户身份取自后端已认证会话，不让模型传学号决定查询对象。
+   当前 `session_id` 只是问答会话 ID，不能用作账号认证。
+3. **受控执行**：按白名单注册工具，校验参数、权限、超时和调用次数；执行后返回结构化结果，
+   再由模型解释。结果包含 `course`、`start_at`、`end_at`、`location`、`teacher`、
+   `source`、`updated_at`，时区使用 `Asia/Shanghai`。
+4. **问答分流**：校园规章继续走现有 RAG，个人课表走工具；未登录、未导入、数据过期和当天无课
+   分别返回明确状态，不能把接口失败解释为“今天没课”。页面需展示数据来源和更新时间。
+
+完整调用流程为：声明工具 → 模型返回 `tool_calls` → 服务端执行 → 回传 `role: tool` 消息 →
+模型生成回答，参考[官方 Function Calling 文档](https://platform.qianwenai.com/docs/developer-guides/tool-calling/function-calling)。
+应单独验证当前模型及网关是否支持该协议，也可先用后端显式路由实现课表查询。
+现阶段直接注册 Python 函数即可，多个应用需要复用时再考虑封装 MCP 服务。
+教务密码、访问令牌和个人课表不应写入公共知识库、前端代码或模型提示词。
+
 ## 后续计划
 
 - [ ] 回答流式输出（当前是拿到完整回答后一次性输出，生成阶段约 1.4s 期间无反馈）
@@ -365,6 +476,50 @@ curl -X POST http://127.0.0.1:8000/ask \
 - [ ] 增量重建索引（manifest 已存内容指纹，可只重建改动过的条目）
 
 ## 已知限制
+
+### 180 条知识库的检索质量改进
+
+当前召回流程为问题向量、答案向量与 BM25 混合召回，按知识 ID 去重后统一精排。
+默认 `RECALL_K=20`，额外补充最多 `LEXICAL_CANDIDATES=4` 个关键词独有候选（最多24条），不挤占原向量候选；
+BM25 分数不与向量余弦分数直接混算。`LEXICAL_ENABLED=false` 可关闭关键词补召回。
+精排材料包含标准问题、已收录的完整问法和答案（`RERANK_INCLUDE_ALIASES` 控制），
+需上下文才能理解的别名不参与 BM25 和精排文本。
+
+`QUERY_POLICY_ENABLED=true` 时，明确问其他学校的请求在检索前返回范围说明；
+“哪个用于排名”“会被记过吗”等缺少背景的问题先追问，有历史则先补全问题。
+会话沿用最近一次用户明确指定的学校，用户明确说“西电”或开始新对话后可切回本校。
+`KNOWLEDGE_SCHOOL` 和逗号分隔的 `SCHOOL_ALIASES` 应配套设置。
+校名规则识别常见简称及形如“某某大学”的显式名称，不能代替完整的机构识别；
+校区、年级、年份等细节仍需材料与生成模型核对，不对未知范围作确定保证。
+
+上述规则同时用于 `/ask` 的生成/只检索模式及 `/get_answer`。
+`/ask` 增加 `decision_reason` 和 `clarification_required`，追问或范围提示的
+`matched=false`、`generated=false`，前端展示服务端的具体说明。
+生成材料附上学校和来源，并要求区分总量、单次操作限制以及未核实规则。
+
+默认精排绝对门槛调整为 `0.50`，相对比例保留 `0.60`。
+提高门槛可能减少误命中并损失召回，扩大候选会增加精排输入与开销，应在自己的测试集复测。
+已存在的 `.env` 会覆盖默认值；升级时应同步相关参数，密钥不用修改。
+
+```powershell
+# 离线边界与接口回归，不消耗 API 额度
+venv\Scripts\python.exe tests\test_query_quality.py
+
+# 完整检索评测，真实调用 API，可能消耗额度；结果缓存于被 Git 忽略的目录
+venv\Scripts\python.exe tests\eval_quality.py
+
+# 复用已缓存的新问法向量，只对比候选召回，不调用 API
+venv\Scripts\python.exe tests\eval_candidates.py
+```
+
+`FAQ_EVAL_OUTPUT` 可指定独立结果目录，`FAQ_EVAL_WORKERS` 控制并发（默认 4）。
+同一配置重跑时只补测缺失或失败项；变更配置、数据或测试用例请使用新目录。
+已有结果也绑定业务代码指纹，业务代码变更后应使用新目录，避免复用旧排序结果。
+`FAQ_EVAL_OFFLINE=1` 仅汇总已有结果。401/403 会停止批量请求，失败与未测样本
+分别列出，不将 API 故障当作正确拒答，也不把部分结果宣称为全量准确率。
+测试中的已收录问法与留出问法复用其现有 embedding，不能用记录的精排耗时代替在线总耗时。
+正式接口遇到精排模型401/403（权限或额度不足）返回502并说明服务不可用，
+不将权限故障静默降级为未精排答案；临时网络故障仍沿用原有向量排序降级逻辑。
 
 - **端到端延迟约 3~4 秒**：embedding、rerank、生成是串行三次网络请求。
   多轮追问再加一次改写调用（约 +0.9s）。
@@ -384,4 +539,76 @@ curl -X POST http://127.0.0.1:8000/ask \
   提示词已要求只用材料内容，但不能保证 100% 逐字忠实。
 - 查询改写依赖模型判断，偶有把完整问题误改的可能；界面上会显示改写了什么，
   便于用户发现。
-- 前端未做鉴权，`/ask` 等接口对外暴露，**不要直接部署到公网**。
+- 前端未做应用级鉴权；公网直连时，任何知道地址的人都可以使用问答功能。按使用场景决定是否增加访问控制。
+
+## Docker 部署与后续更新
+
+适用 Linux 服务器，需 Docker Engine 和 Compose v2。默认前端和 API 在一个容器中运行；使用单 worker，保留现有内存问答与学校连接的隔离行为。
+构建上下文采用白名单：不包含 `.env`、本机学校连接、虚拟环境、SSH 文件或评测输出。模型配置由服务器 `.env` 在运行时注入。
+
+### 首次部署
+
+将源代码、`compose.yaml`、`Dockerfile`、`deploy/`、`db/`、`index/` 同步到服务器固定目录（如 `/srv/campus-assistant`）。
+服务器创建 `.env` 并填写模型配置，可参考 `.env.example`；不要把本机 `.runtime` 复制过去。
+启动使用现成向量索引，不会自动调用模型重建知识库。
+
+```bash
+cd /srv/campus-assistant
+cp .env.example .env  # 仅首次执行，随后填写配置并限制文件权限
+chmod 600 .env
+docker compose config --quiet
+docker compose up -d --build app
+docker compose ps
+curl -fsS http://127.0.0.1:8000/health
+docker compose logs --tail=100 app
+```
+
+后端仅绑定服务器 `127.0.0.1:8000`。如已有 Nginx/网关，转发 HTTPS 至此端口，保持 Host 并设置 `X-Forwarded-Proto`。
+公网 IP + 端口直连时，可设置 `APP_BIND_HOST=0.0.0.0`，同时设置 `FORWARDED_ALLOW_IPS=127.0.0.1`，避免公网客户端伪造 HTTPS 代理头。
+学校登录接口要求 HTTPS；直接使用服务器 IP 的 HTTP 地址不能用于提交学校账号密码。
+
+没有现成代理时，可选用附带的 Caddy HTTPS 入口。域名需先解析到服务器，80/443 端口需可访问且未被其他服务占用。
+按 `deploy/docker.env.example` 在服务器 `.env` 添加域名、访问用户名与密码哈希；使用交互命令生成哈希，不把明文密码写入命令历史：
+
+```bash
+docker run --rm -it caddy:2-alpine caddy hash-password
+# 在 .env 设置 APP_DOMAIN、APP_AUTH_USER、APP_AUTH_HASH（哈希以单引号包裹）
+docker compose --profile https up -d --build
+```
+
+登录学校之前先通过网站的访问密码，学校凭据仍只用于学校认证。Caddy 不记录请求正文。
+
+### 更新与回退
+
+| 修改内容 | 更新方式 |
+|---|---|
+| 前端、后端代码或 Python 依赖 | 同步修改后执行 `docker compose up -d --build app` |
+| 模型 Key、地址、阈值等 `.env` 配置 | `docker compose up -d --force-recreate app`，无需重新构建镜像 |
+| 知识库与向量索引 | 同步匹配的 `db/data.json` 和 `index/` 后执行 `docker compose restart app` |
+| 已保存的学校连接 | 保存在 `campus_runtime` 命名卷，正常重建容器会保留 |
+
+可在更新前执行 `docker image tag campus-assistant:local campus-assistant:previous` 保存旧镜像。
+需要回退时执行 `APP_IMAGE_TAG=previous docker compose up -d --no-build app`；若变更过持久化数据结构，还需使用兼容的数据备份。
+代码更新会短暂中断请求，问答内存历史会清空；已加密保存的有效学校连接可以恢复，学校要求追加验证时仍必须验证。
+
+容器在 Linux 上首次启动时在持久卷中生成会话密钥（权限 600），后续重建复用该密钥。
+也可通过服务器环境设置固定的 `CAMPUS_SESSION_KEY`。备份时应同时保留会话数据库与密钥，以及服务器 `.env`、知识库和索引。
+Windows DPAPI 会话不能直接迁移为 Linux 会话，首次迁移后需要重新登录一次。
+`docker compose down` 保留命名卷；不要执行 `docker compose down -v`，该命令会删除登录会话和 HTTPS 证书等持久数据。
+
+### 当前 aliyun 部署
+
+当前项目独立放在 `/opt/campus-assistant-qa`，Compose 项目名为 `campus-assistant-qa`，后端监听服务器 `0.0.0.0:18000`，公网地址为 `http://8.137.105.12:18000/ui/`。阿里云安全组放行 TCP 18000 后即可从外网访问。
+服务器原有 80、8080 服务及其配置未修改，本项目的 Caddy profile 未启用。
+服务器 `.env` 已设置 `PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.11-slim`，用于避开该服务器连接 Docker Hub 超时的问题；没有修改 Docker 全局镜像配置。
+
+容器使用 `restart: unless-stopped`，服务器 Docker 服务已设置开机启动。健康状态可通过 `ssh aliyun 'cd /opt/campus-assistant-qa && docker compose ps'` 检查。
+公网 HTTP 可以使用问答；学校账号登录要求 HTTPS，直接用此 IP 的 HTTP 地址会被拒绝。
+
+后续只需同步本项目改动到上述目录，再执行（保留服务器 `.env`、命名卷及密钥）：
+
+```bash
+ssh aliyun
+cd /opt/campus-assistant-qa
+docker compose up -d --build app
+```
