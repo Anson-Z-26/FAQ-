@@ -57,6 +57,7 @@
     <form method="dialog"><button class="icon-btn dialog-close" aria-label="关闭说明"><span data-icon="close"></span></button></form>
     <span class="dialog-icon" data-icon="calendar"></span><span class="eyebrow">校园服务</span><h2 id="service-dialog-title">我的课表</h2>
     <p class="campus-intro">使用学校统一身份认证账号连接网上办事大厅，仅查询本人课程。课程安排请以学校网站为准。</p>
+    <p id="campus-http-warning" class="campus-message campus-error hidden">当前页面使用 HTTP，学号、密码和验证码在传到本服务器的过程中未加密。请确认网络可信后再登录。</p>
     <p id="campus-message" class="campus-message" role="status" aria-live="polite">正在连接课表服务…</p>
     <button id="campus-reconnect" class="btn hidden" type="button">重新连接学校</button>
     <form id="campus-login" class="campus-form hidden" autocomplete="off">
@@ -99,6 +100,6 @@
   </dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="./app.js?v=20261205-session1"></script>
-  <script src="./campus.js?v=20261205-session1"></script>
+  <script src="./campus.js?v=20261210-http1"></script>
 </body>
 </html>

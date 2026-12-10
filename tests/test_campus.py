@@ -340,9 +340,18 @@ class APITests(unittest.TestCase):
         result = asyncio.run(campus.login(self.request(headers={'origin': 'https://example.invalid'})))
         self.assertEqual(result.status_code, 403)
 
-    def test_phone_credentials_are_rejected_over_plain_lan_http(self):
-        result = asyncio.run(campus.login(self.request(headers={'host': '192.168.1.10:8000'})))
+    def test_phone_credentials_require_opt_in_over_plain_lan_http(self):
+        with patch.dict('os.environ', {'CAMPUS_ALLOW_HTTP': 'false'}):
+            result = asyncio.run(campus.login(self.request(headers={'host': '192.168.1.10:8000'})))
         self.assertEqual(result.status_code, 426)
+        with patch.dict('os.environ', {'CAMPUS_ALLOW_HTTP': 'true'}):
+            result = asyncio.run(campus.login(self.request(headers={'host': '192.168.1.10:8000'})))
+        self.assertNotEqual(result.status_code, 426)
+
+    def test_http_opt_in_still_rejects_cross_origin_requests(self):
+        with patch.dict('os.environ', {'CAMPUS_ALLOW_HTTP': 'true'}):
+            result = asyncio.run(campus.login(self.request(headers={'host': '192.168.1.10:8000', 'origin': 'http://example.invalid'})))
+        self.assertEqual(result.status_code, 403)
 
     def test_school_session_cookie_is_httponly_and_secure_under_https(self):
         req = self.request(headers={'cookie': ''}, scheme='https')

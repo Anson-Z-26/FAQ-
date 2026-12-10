@@ -1,6 +1,7 @@
 """校园课表 HTTP 边界。电脑端和手机端共用，课表登录与问答会话完全分离。"""
 import asyncio
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -99,7 +100,7 @@ def reply(data, status=200):
 
 
 def origin_guard(req):
-    # 自定义请求头阻止跨站表单登录；不开放 CORS。凭据提交仅允许 HTTPS 或本机开发。
+    # 自定义请求头阻止跨站表单登录；不开放 CORS。公网 HTTP 需要显式开启。
     if req.headers.get('X-Campus-Client') != 'mobile-web':
         raise CampusError('invalid_origin', '请从课表入口发起请求。', 403)
     if req.headers.get('sec-fetch-site') == 'cross-site':
@@ -109,7 +110,8 @@ def origin_guard(req):
         p = urlsplit(origin)
         if (p.scheme, p.netloc) != (req.url.scheme, req.url.netloc):
             raise CampusError('invalid_origin', '课表请求来源不一致，请刷新页面。', 403)
-    if req.url.scheme != 'https' and req.url.hostname not in ('localhost', '127.0.0.1', '::1'):
+    allow_http = os.getenv('CAMPUS_ALLOW_HTTP', '').lower() in ('true', '1', 'yes')
+    if not allow_http and req.url.scheme != 'https' and req.url.hostname not in ('localhost', '127.0.0.1', '::1'):
         raise CampusError('https_required', '连接学校账号需要通过 HTTPS 访问本项目。', 426)
 
 

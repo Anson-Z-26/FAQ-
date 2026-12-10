@@ -4,6 +4,7 @@
 (() => {
   const get = (id) => document.getElementById(id);
   const dialog = get('service-dialog');
+  get('campus-http-warning').classList.toggle('hidden', location.protocol !== 'http:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname));
   const login = get('campus-login');
   const password = get('campus-password');
   const challenge = get('campus-captcha');

@@ -428,7 +428,7 @@ Markdown 以安全的 DOM 文本节点渲染，不直接插入模型返回的 HT
 这些请求均要求同源访问并带 `X-Campus-Client: mobile-web`。登录错误不回显密码；
 登录尝试有限流；学校跳转限定为 HTTPS 的 `ids.xidian.edu.cn`、`ehall.xidian.edu.cn`。
 Cookie 使用 `HttpOnly`、`SameSite=Strict`，HTTPS 部署时同时使用 `Secure`；所有接口禁用响应缓存。
-仅允许本机回环地址用 HTTP 调试，通过局域网或公网使用时必须部署 HTTPS。
+默认仅允许本机回环地址用 HTTP 调试。若明确接受学号、密码和验证码在浏览器到本项目服务器之间未加密传输，可设置 `CAMPUS_ALLOW_HTTP=true`，允许局域网或公网 HTTP 使用课表；前端会显示提示。学校连接器访问学校仍使用 HTTPS。
 前端不把学号密码、学校 Cookie 或课程写入浏览器存储；关闭窗口清空账号密码字段。
 退出清除本项目持有的连接及其持久化记录，不会强制退出用户在其他浏览器中的学校账号。
 默认 `CAMPUS_SESSION_PERSIST=true`、`CAMPUS_SESSION_DAYS=7`：完成验证后最多保留 7 天，可配置 1 至 30 天。
@@ -565,7 +565,7 @@ docker compose logs --tail=100 app
 
 后端仅绑定服务器 `127.0.0.1:8000`。如已有 Nginx/网关，转发 HTTPS 至此端口，保持 Host 并设置 `X-Forwarded-Proto`。
 公网 IP + 端口直连时，可设置 `APP_BIND_HOST=0.0.0.0`，同时设置 `FORWARDED_ALLOW_IPS=127.0.0.1`，避免公网客户端伪造 HTTPS 代理头。
-学校登录接口要求 HTTPS；直接使用服务器 IP 的 HTTP 地址不能用于提交学校账号密码。
+学校登录接口默认要求 HTTPS。若需暂时通过服务器 IP 的 HTTP 地址登录，设置 `CAMPUS_ALLOW_HTTP=true` 并重建容器；建议后续配置 HTTPS 后关闭该开关。
 
 没有现成代理时，可选用附带的 Caddy HTTPS 入口。域名需先解析到服务器，80/443 端口需可访问且未被其他服务占用。
 按 `deploy/docker.env.example` 在服务器 `.env` 添加域名、访问用户名与密码哈希；使用交互命令生成哈希，不把明文密码写入命令历史：
@@ -603,7 +603,7 @@ Windows DPAPI 会话不能直接迁移为 Linux 会话，首次迁移后需要�
 服务器 `.env` 已设置 `PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.11-slim`，用于避开该服务器连接 Docker Hub 超时的问题；没有修改 Docker 全局镜像配置。
 
 容器使用 `restart: unless-stopped`，服务器 Docker 服务已设置开机启动。健康状态可通过 `ssh aliyun 'cd /opt/campus-assistant-qa && docker compose ps'` 检查。
-公网 HTTP 可以使用问答；学校账号登录要求 HTTPS，直接用此 IP 的 HTTP 地址会被拒绝。
+当前服务器设置 `CAMPUS_ALLOW_HTTP=true`，公网 HTTP 可以使用问答与课表；学校账号和验证码在浏览器到服务器之间未加密。服务器的 `EMBEDDING_URL` 使用官方兼容接口地址，避免旧地址返回 404。
 
 后续只需同步本项目改动到上述目录，再执行（保留服务器 `.env`、命名卷及密钥）：
 
