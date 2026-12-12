@@ -33,6 +33,7 @@ RAGService 不用改。
   启用前请阅读该类 docstring 里的注意事项。
 """
 import logging
+import math
 
 import requests
 
@@ -43,7 +44,11 @@ log = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30
 
 
-class RerankAccessError(RuntimeError):
+class RerankUnavailableError(RuntimeError):
+    """无法验证资料相关性，禁止继续生成未经精排的回答。"""
+
+
+class RerankAccessError(RerankUnavailableError):
     """模型权限或额度不可用；不应当作普通排序结果降级。"""
 
 
@@ -71,8 +76,7 @@ class Reranker:
         if not cfg.rerank_enabled:
             return NoopReranker()
         if not cfg.api_key:
-            log.warning("RERANK_ENABLED=true 但没有 API Key，rerank 退化为不过滤")
-            return NoopReranker()
+            raise RerankAccessError("精排服务未配置 API Key，请联系管理员。")
         return DashScopeReranker(cfg)
 
 
@@ -156,9 +160,19 @@ class DashScopeReranker(Reranker):
 
         try:
             results = data["results"]
-            return [(int(r["index"]), float(r["relevance_score"])) for r in results]
+            if not isinstance(results, list) or not results:
+                raise ValueError('missing_results')
+            ranked, seen = [], set()
+            for result in results:
+                index, score = result['index'], result['relevance_score']
+                if (type(index) is not int or not 0 <= index < len(docs) or index in seen or
+                        type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1):
+                    raise ValueError('invalid_result')
+                seen.add(index)
+                ranked.append((index, float(score)))
+            return sorted(ranked, key=lambda row: row[1], reverse=True)
         except (KeyError, TypeError, ValueError) as e:
-            raise RuntimeError(f"Rerank接口返回格式异常: {data!r}") from e
+            raise RerankUnavailableError("精排服务返回了无效结果，请稍后重试。") from e
 
 
 def build_reranker(settings: Settings = None) -> Reranker:

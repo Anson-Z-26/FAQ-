@@ -17,12 +17,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from service import RAGService, SessionStore
 from service.ehall import CampusSessions
 from service.campus_storage import PersistentCampusSessions
 from api.campus import router as campus_router
+from api.qa_limits import QuestionBodyLimitMiddleware, QuestionRequestGuard, run_question
 
 
 @asynccontextmanager
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
         max_turns=cfg.max_turns,
         ttl_seconds=cfg.session_ttl_seconds,
     )
+    app.state.question_guard = QuestionRequestGuard.from_env()
     persistence = os.getenv('CAMPUS_SESSION_PERSIST', 'true').lower() in ('true', '1', 'yes')
     days = int(os.getenv('CAMPUS_SESSION_DAYS', '7'))
     app.state.campus_sessions = PersistentCampusSessions(
@@ -55,15 +57,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="RAG服务", lifespan=lifespan)
+app.add_middleware(QuestionBodyLimitMiddleware)
 app.include_router(campus_router)
 
 
 class AnswerReq(BaseModel):
-    query: str  # 客户端传递的用户问题文本
+    query: str = Field(min_length=1, max_length=1000)
 
 
 class AskReq(BaseModel):
-    query: str
+    query: str = Field(min_length=1, max_length=1000)
     # 是否让大模型生成自然语言回答。默认跟随 .env 的 LLM_ENABLED；
     # 显式传 false 可以只做检索（用于调试检索效果、或前端只想看依据）。
     generate: bool | None = None
@@ -75,7 +78,7 @@ class AskReq(BaseModel):
     # 会话 id。配合 keep_history=true 使用：
     #   - 传已知 id：接着这个会话聊
     #   - 不传或传空：新建会话，返回的 session_id 供后续请求使用
-    session_id: str | None = None
+    session_id: str | None = Field(default=None, max_length=128)
     # 传 true 表示「开始新对话」：清空该会话历史后再回答本问。
     reset: bool = False
 
@@ -144,7 +147,7 @@ async def get_answer(request: AnswerReq, req: Request):
     if not request.query or not request.query.strip():
         raise HTTPException(status_code=400, detail="query不能为空")
     try:
-        context = await asyncio.to_thread(req.app.state.rag_service.retrieve, request.query)
+        context = await run_question(req, req.app.state.rag_service.retrieve, request.query)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -189,29 +192,29 @@ async def ask(request: AskReq, req: Request):
     # 只有 keep_history=true。所以判断条件是 keep_history or reset，
     # 而不是「有没有 session_id」——否则第一轮永远建不出会话，
     # 第二轮也就拿不到历史，多轮会静默失效。
-    history = []
-    session_id = ""
-    if request.keep_history or request.reset:
-        session = sessions.get_or_create(request.session_id or "")
-        session_id = session.session_id
-        if request.reset:
-            sessions.reset(session_id)
-        history = sessions.history(session_id)
+    def answer_with_history():
+        # 通过限流和并发检查后才创建/重置会话，避免被拒请求占用内存或清除历史。
+        session_id = ""
+        history = []
+        if request.keep_history or request.reset:
+            session = sessions.get_or_create(request.session_id or "")
+            session_id = session.session_id
+            if request.reset:
+                sessions.reset(session_id)
+            history = sessions.history(session_id)
+        result = svc.answer(request.query, history, generate=want_generate)
+        # 客户端取消等待后仍完整保存已生成的一轮，避免生成结果与会话历史不同步。
+        if session_id:
+            answer_text = result["answer"] or (result["hits"][0]["answer"] if result["hits"] else "")
+            sessions.add_turn(session_id, request.query, answer_text)
+        return result, session_id
 
     try:
-        result = await asyncio.to_thread(svc.answer, request.query, history, generate=want_generate)
+        result, session_id = await run_question(req, answer_with_history)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
-
-    # ---- 记录本轮（只记有意义的问答：命中为空时也记，用户可能接着追问） ----
-    if session_id:
-        answer_text = result["answer"]
-        if not answer_text and result["hits"]:
-            # 只检索模式下没有生成回答，用首条知识代替，保证历史可用
-            answer_text = result["hits"][0]["answer"]
-        sessions.add_turn(session_id, request.query, answer_text)
 
     hits = result["hits"]
     return {

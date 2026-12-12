@@ -82,6 +82,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.store.entries[sid].expires_at,expires)
         self.assertGreater(self.store.remaining(sid),6*86400)
 
+    def test_remaining_never_exceeds_retention_due_to_float_rounding(self):
+        sid=self.store.create()
+        with patch('service.campus_storage.time.monotonic',return_value=1000000.0):
+            self.store.entries[sid].expires_at=1000900.0000000001
+            self.assertEqual(self.store.remaining(sid),900)
+            self.store.remembered.add(sid)
+            self.store.entries[sid].expires_at=1000000.0+self.store.ttl+0.000000001
+            self.assertEqual(self.store.remaining(sid),self.store.ttl)
+            self.store.entries[sid].expires_at=999999.0
+            self.assertEqual(self.store.remaining(sid),0)
+
     def test_school_expiry_invalidates_disk_copy(self):
         sid,_=self.saved();self.store.close()
         self.store=self.open([response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':False})])

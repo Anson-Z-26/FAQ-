@@ -162,7 +162,11 @@ class PersistentCampusSessions(CampusSessions):
     def remaining(self, sid):
         with self.lock:
             entry = self.entries.get(sid)
-            return max(0, math.ceil(entry.expires_at-time.monotonic())) if entry else 0
+            if not entry:
+                return 0
+            limit = self.ttl if sid in self.remembered else 900
+            # 浮点加减在同一时刻可能得到 900.0000000001，显示和 Cookie 均不超过保留上限。
+            return min(limit, max(0, math.ceil(entry.expires_at-time.monotonic())))
 
     def drop(self, sid):
         with self.lock:

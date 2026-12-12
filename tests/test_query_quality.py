@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from service import ChatLLM, NoopLLM, NoopReranker, RAGService, SessionStore, Settings, VectorIndex
 from service.lexical import LexicalIndex
 from service.query_policy import check_query
-from service.rerank import DashScopeReranker, RerankAccessError
+from service.rerank import DashScopeReranker, RerankAccessError, RerankUnavailableError, Reranker
 
 
 class QueryQualityTests(unittest.TestCase):
@@ -160,6 +160,36 @@ class QueryQualityTests(unittest.TestCase):
         with patch('service.rerank.requests.post',return_value=response):
             with self.assertRaises(RerankAccessError):
                 svc.answer('智慧笑联怎么用')
+
+    def test_rerank_timeout_never_turns_lexical_only_candidates_into_verified_hits(self):
+        class Unavailable(Reranker):
+            def rerank(self,*args,**kwargs):raise RuntimeError('upstream timeout')
+        svc=self.make_service();svc.reranker=Unavailable()
+        self.assertEqual(svc.candidates('宿舍洗衣APP怎么用')[0]['score'],0)
+        with patch.object(svc.llm,'generate') as generate:
+            with self.assertRaises(RerankUnavailableError):svc.answer('宿舍洗衣APP怎么用')
+            generate.assert_not_called()
+
+    def test_invalid_rerank_results_fail_closed(self):
+        valid={'index':0,'relevance_score':0.9}
+        bad=[None,[],{},[None],[valid,valid],
+             [{'index':True,'relevance_score':0.9}],
+             [{'index':-1,'relevance_score':0.9}],
+             [{'index':1,'relevance_score':0.9}],
+             [{'index':'0','relevance_score':0.9}],
+             [{'index':0,'relevance_score':'0.9'}],
+             [{'index':0,'relevance_score':float('nan')}],
+             [{'index':0,'relevance_score':float('inf')}],
+             [{'index':0,'relevance_score':1.1}]]
+        for results in bad:
+            with self.subTest(results=results):
+                response=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'results':results})
+                with patch('service.rerank.requests.post',return_value=response):
+                    with self.assertRaises(RerankUnavailableError):
+                        DashScopeReranker(self.cfg).rerank('问题',['材料'],1)
+
+    def test_enabled_rerank_without_key_is_not_silently_disabled(self):
+        with self.assertRaises(RerankAccessError):Reranker.from_config(replace(self.cfg,rerank_enabled=True,api_key=''))
 
     def test_api_reports_quota_failure_as_upstream_error(self):
         from fastapi import HTTPException

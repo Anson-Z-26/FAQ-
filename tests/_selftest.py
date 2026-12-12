@@ -28,6 +28,7 @@ from service import (
     knowledge_aliases,
     load_knowledge,
 )
+from service.rerank import RerankUnavailableError
 
 DIM = 1024
 
@@ -140,15 +141,17 @@ def main() -> int:
     # 倒序应等价于「原候选列表的最后一条」排第一，证明顺序确实被采用
     assert hits[0]["question"] == cands[-1]["question"], "rerank 返回的顺序没有被采用"
 
-    # --- rerank 抛异常时应降级而不是整体失败 ---
+    # --- 启用的 rerank 故障时必须停止，不能把候选当作已验证资料 ---
     class BrokenReranker(Reranker):
         def rerank(self, query, documents, top_n):
             raise RuntimeError("模拟 rerank 服务不可用")
 
     svc.reranker = BrokenReranker()
-    hits2 = svc.search("你是谁")
-    print(f"[9] rerank 异常时降级成功，仍返回 {len(hits2)} 条（未中断检索）")
-    assert len(hits2) > 0
+    try:
+        svc.search("你是谁")
+        raise AssertionError('精排故障被静默忽略')
+    except RerankUnavailableError:
+        print('[9] 精排故障已拦截，不生成未验证答案')
 
     # --- 缺失答案索引时应退化为单路，而不是崩 ---
     svc.answer_index = None

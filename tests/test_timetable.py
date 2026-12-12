@@ -126,12 +126,71 @@ class TimetableTests(unittest.TestCase):
         client.close();self.assertIsNone(client.schedule_cache)
 
     def test_application_403_is_diagnostic_without_logging_cookie_or_query(self):
-        http=FakeHTTP([response(COURSE_ENTRY,status=403)]);client=EhallClient(http);client.authenticated=True
+        http=FakeHTTP([response(COURSE_ENTRY,status=403),
+                       response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':True}),
+                       response(COURSE_ENTRY,status=403)])
+        client=EhallClient(http);client.authenticated=True
         with self.assertLogs('service.ehall',level='WARNING') as logs:
             with self.assertRaises(CampusError) as raised:client.schedule()
         self.assertEqual(raised.exception.code,'schedule_access_denied')
         self.assertIn('http_status=403',''.join(logs.output))
         self.assertNotIn('appId',''.join(logs.output))
+        self.assertEqual(len(http.calls),3)
+        self.assertTrue(client.authenticated)
+        self.assertIsNone(client.schedule_cache)
+
+    def test_semester_403_revalidates_portal_and_reenters_application_once(self):
+        http=FakeHTTP([response(COURSE_ROOT+'*default/index.do'),
+                       response(COURSE_ROOT+'modules/jshkcb/dqxnxq.do',status=403),
+                       response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':True})]+replies())
+        client=EhallClient(http);client.authenticated=True
+        result=client.schedule()
+        self.assertEqual(result['semester'],'2026-2027-1')
+        self.assertEqual([call[1] for call in http.calls].count(COURSE_ENTRY),2)
+        self.assertIs(result,client.schedule())
+        self.assertEqual(len(http.calls),9)
+
+    def test_expired_portal_during_recovery_requires_login_without_retrying_password(self):
+        http=FakeHTTP([response(COURSE_ENTRY,status=403),
+                       response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':False})])
+        client=EhallClient(http);client.authenticated=True
+        with self.assertRaises(CampusError) as raised:client.schedule()
+        self.assertEqual(raised.exception.code,'login_expired')
+        self.assertFalse(client.authenticated)
+        self.assertEqual(len(http.calls),2)
+        self.assertTrue(all(call[0]=='GET' for call in http.calls))
+
+    def test_recovery_returns_school_extra_verification_without_sending_codes(self):
+        from test_reauth import page
+        for items in [[response(COURSE_ENTRY,status=403),page('4')],
+                      [response(COURSE_ENTRY,status=403),
+                       response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':True}),page('4')]]:
+            with self.subTest(requests=len(items)):
+                client=EhallClient(FakeHTTP(items));client.authenticated=True
+                self.assertEqual(client.schedule()['state'],'reauth_required')
+                self.assertIsNone(client.schedule_cache)
+                self.assertTrue(all(call[0]=='GET' for call in client.http.calls))
+
+    def test_other_school_errors_are_not_retried(self):
+        http=FakeHTTP([response(COURSE_ENTRY,status=500)])
+        client=EhallClient(http);client.authenticated=True
+        with self.assertRaises(CampusError) as raised:client.schedule()
+        self.assertEqual(raised.exception.code,'schedule_http_error')
+        self.assertEqual(len(http.calls),1)
+
+    def test_second_denial_is_not_cached_or_retried_again(self):
+        http=FakeHTTP([response(COURSE_ENTRY,status=403),
+                       response('https://ehall.xidian.edu.cn/jsonp/userInfo.json',{'hasLogin':True}),
+                       response(COURSE_ROOT+'*default/index.do'),
+                       response(COURSE_ROOT+'modules/jshkcb/dqxnxq.do',status=401)])
+        client=EhallClient(http);client.authenticated=True
+        client.schedule_cache={'stale':True};client.schedule_cached_at=0
+        with self.assertRaises(CampusError) as raised:client.schedule(True)
+        self.assertEqual(raised.exception.code,'schedule_access_denied')
+        self.assertIn('门户登录有效',str(raised.exception))
+        self.assertIsNone(client.schedule_cache)
+        self.assertEqual(client.course_referer,'')
+        self.assertEqual(len(http.calls),4)
 
     def test_failed_read_does_not_discard_login_and_does_not_cache_failure(self):
         http=FakeHTTP([response(COURSE_ROOT+'*default/index.do'),response(COURSE_ROOT+'modules/jshkcb/dqxnxq.do',{})])

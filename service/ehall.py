@@ -630,6 +630,31 @@ class EhallClient:
             raise CampusError('login_required', '请先登录学校账号。', 401)
         if not force and self.schedule_cache is not None and time.monotonic()-self.schedule_cached_at < 60:
             return self.schedule_cache
+        try:
+            return self._read_schedule()
+        except CampusError as exc:
+            if exc.code != 'schedule_access_denied':
+                raise
+        # 门户登录和课表应用授权独立。仅对授权拒绝恢复一次，不重发密码或验证码。
+        self.course_referer = ''
+        self.schedule_cache = None
+        self.schedule_cached_at = 0
+        log.warning('campus_schedule authorization_recovery=True')
+        if not self.portal_authenticated():
+            self.authenticated = False
+            if self.reauth:
+                return self.connection_state()
+            raise CampusError('login_expired', '学校门户登录已过期，请重新连接学校账号。', 401)
+        try:
+            return self._read_schedule()
+        except CampusError as exc:
+            self.course_referer = ''
+            if exc.code == 'schedule_access_denied':
+                raise CampusError('schedule_access_denied',
+                                  '学校门户登录有效，但恢复课表应用授权后仍被拒绝。请稍后重连，或到学校官网检查课表应用是否可用。', 502) from None
+            raise
+
+    def _read_schedule(self):
         # 必须从门户 appShow 进入，建立课表应用会话，再读取同一会话的个人数据。
         entry = self.request('GET', COURSE_ENTRY, headers={'Referer': PORTAL, 'Accept': 'text/html,application/xhtml+xml'})
         if self.adopt_reauth(entry):

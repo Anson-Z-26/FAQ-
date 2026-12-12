@@ -37,7 +37,7 @@ from .llm import LLM, NoopLLM
 from .lexical import LexicalIndex
 from .query_policy import check_query, needs_context
 from .manifest import IndexManifest
-from .rerank import NoopReranker, Reranker, RerankAccessError
+from .rerank import NoopReranker, Reranker, RerankAccessError, RerankUnavailableError
 from .vector_index import VectorIndex
 
 log = logging.getLogger(__name__)
@@ -526,7 +526,7 @@ class RAGService:
         reranker = self.reranker or Reranker.from_config(self.settings)
 
         # rerank 分数与向量相似度不同源，只在「确实拿到了 rerank 分数」时才用它做门槛。
-        # NoopReranker 和降级路径返回的都是占位的 0.0，如果拿它过滤会把结果全滤光。
+        # 显式禁用精排时 NoopReranker 返回占位 0.0，不能拿它过滤；已启用的精排故障则停止回答。
         use_rerank_gate = not isinstance(reranker, NoopReranker)
         try:
             # 关键：把**全部候选**交给 rerank，而不是只给 top_k 条。
@@ -539,11 +539,8 @@ class RAGService:
             # 当作通过相关性门槛的知识继续生成回答。
             raise
         except RuntimeError as e:
-            # rerank 是增强环节，挂了不该让整个检索失败：退回向量排序并告警。
-            # 注意此时必须关掉门槛，否则 0.0 的占位分数会让结果全部被滤掉。
-            log.warning("rerank 失败，退回向量检索排序（本次不做相关性门槛）：%s", e)
-            ranked = [(i, 0.0) for i in range(len(cands))]
-            use_rerank_gate = False
+            log.warning("精排服务不可用，本次停止回答：%s", type(e).__name__)
+            raise RerankUnavailableError("资料相关性验证暂时不可用，请稍后重试。") from e
 
         hits = []
 
